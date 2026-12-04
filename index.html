@@ -199,7 +199,7 @@ th{font-family:var(--f-display);font-stretch:85%;font-size:14px;color:var(--mute
     <p class="lead">Wer Schweizerin oder Schweizer werden will, muss dieses Wissen im Einbürgerungsgespräch zeigen. Du bist schon Schweizer oder Schweizerin, oder du lebst hier. Zeig, dass du es auch kannst.</p>
     <div class="howto">
       <div><b>1. Lesen</b>Du brauchst das Dossier «Grundkenntnisse über die Schweiz». Es hilft dir bei jeder Aufgabe.</div>
-      <div><b>2. Lösen und prüfen</b>Am Ende jedes Kapitels drückst du «Prüfen». Danach ist das Kapitel gesperrt und du siehst die Lösungen.</div>
+      <div><b>2. Lösen und prüfen</b>Am Ende jedes Kapitels drückst du «Prüfen». Das geht erst, wenn alles ausser den Texten ausgefüllt ist. Danach ist das Kapitel gesperrt und du siehst die Lösungen.</div>
       <div><b>3. Abgeben</b>Ganz unten gibst du deinen Namen ein und schliesst ab. Die Textaufgaben werden mit KI korrigiert.</div>
     </div>
     <div style="background:var(--red-soft);border-left:5px solid var(--red);border-radius:8px;padding:14px 18px">
@@ -229,7 +229,7 @@ th{font-family:var(--f-display);font-stretch:85%;font-size:14px;color:var(--mute
     </div>
     <div class="check">
       <button class="btn red" id="finishBtn" type="button">Abschliessen</button>
-      <span class="warn" id="finishHint">Prüft alle Kapitel, die noch offen sind.</span>
+      <span class="warn" id="finishHint">Prüft alle Kapitel, die noch offen sind. Bei unvollständigen Kapiteln siehst du keine Lösungen.</span>
     </div>
     <div id="finalOut" hidden></div>
   </section>
@@ -245,6 +245,11 @@ th{font-family:var(--f-display);font-stretch:85%;font-size:14px;color:var(--mute
     </div>
     <div class="tablewrap" id="tTable"></div>
     <div id="tDetails" style="display:flex;flex-direction:column;gap:10px"></div>
+    <div class="check">
+      <label for="resetCode">Gerät zurücksetzen (nur Lehrperson) <input id="resetCode" type="password" autocomplete="off" placeholder="Codewort"></label>
+      <button class="btn ghost" id="resetBtn" type="button">Antworten auf diesem Gerät löschen</button>
+      <span class="msg" id="resetMsg"></span>
+    </div>
   </section>
 
   <footer class="foot">
@@ -566,8 +571,22 @@ function setAns(id, v){ S.ans[id]=v; save(); updateBar(); }
 function typeLabel(t){
   return {mc:"Eine Antwort",multi:"Mehrere Antworten",match:"Zuordnen",classify:"Sortieren",order:"Reihenfolge",gaps:"Lückentext",estimate:"Schätzen",diagram:"Schema",open: t.creative?"Kreativ · KI-Korrektur":"Text · KI-Korrektur"}[t.type];
 }
+function isFilled(t, a){
+  const has = v => v!=null && String(v).trim()!=="";
+  switch(t.type){
+    case "open": return true;
+    case "mc": return a!=null;
+    case "multi": return !!(a && a.length);
+    case "match": case "classify": return t.items.every((_,i)=>has((a||{})[i]));
+    case "gaps": return parseGaps(t.text).filter(p=>typeof p==="object").every((_,i)=>has((a||{})[i]));
+    case "diagram": return has((a||{}).volk) && t.boxes.every((_,i)=>has((a||{})["o"+i]) && has((a||{})["j"+i]));
+  }
+  return a!=null;
+}
+const missingIn = c => c.tasks.filter(t=>!isFilled(t, S.ans[t.id])).map(t=>t.id);
 function renderTask(t){
-  const locked = !!S.checked[t.ch] && t.type!=="open";
+  const noSol = !!(S.noSol && S.noSol[t.ch]) && t.type!=="open";
+  const locked = !!S.checked[t.ch] && t.type!=="open" && !noSol;
   const lockedOpen = t.type==="open" && S.finished;
   const card = el("article",{class:"task",id:"t-"+t.id});
   card.append(el("div",{class:"task-top"}, el("span",{class:"qnr"},"Frage "+t.id), el("span",{class:"qtype"}, typeLabel(t)+" · "+fmt(maxOf(t))+" P.")));
@@ -578,12 +597,16 @@ function renderTask(t){
   const res = locked ? score(t,a) : null;
   const body = renderers[t.type](t, a, locked, res, lockedOpen);
   card.append(body);
+  if (noSol) {
+    body.querySelectorAll("button,select,input").forEach(x=>x.disabled=true);
+    card.append(el("p",{class:"hint"},"Kapitel nicht vollständig ausgefüllt: Hier gibt es keine Lösungen."));
+  }
   if (locked && t.why) card.append(el("div",{class:"fb "+(res.pts===res.max?"good":"low")}, el("span",{class:"p"}, fmt(res.pts)+" / "+fmt(res.max)+" P."), el("span",{},t.why)));
   else if (locked) card.append(el("div",{class:"fb "+(res.pts===res.max?"good":res.pts>0?"mid":"low")}, el("span",{class:"p"}, fmt(res.pts)+" / "+fmt(res.max)+" P.")));
   if (t.type==="open") {
     const ai = S.ai && S.ai[t.id];
     if (ai) card.append(el("div",{class:"fb "+(ai.punkte>=t.pts*.8?"good":ai.punkte>=t.pts*.4?"mid":"low")}, el("span",{class:"p"},"KI: "+fmt(ai.punkte)+" / "+fmt(t.pts)+" P."), el("span",{},ai.feedback)));
-    if (S.finished) card.append(el("div",{class:"model"}, el("b",{},"Lösungsvorschlag: "), t.model));
+    if (S.finished && words(a)>=5) card.append(el("div",{class:"model"}, el("b",{},"Lösungsvorschlag: "), t.model));
   }
   return card;
 }
@@ -643,7 +666,7 @@ const renderers = {
         el("button",{type:"button","aria-label":"nach oben",disabled:locked||pos===0,onclick:()=>move(-1)},"↑"),
         el("button",{type:"button","aria-label":"nach unten",disabled:locked||pos===o.length-1,onclick:()=>move(1)},"↓")));
     });
-    if (!a && !locked) setTimeout(()=>{ if(!S.ans[t.id]) { S.ans[t.id]=o; save(); } },0);
+    if (!a && !locked && !S.finished) setTimeout(()=>{ if(!S.ans[t.id]) { S.ans[t.id]=o; save(); } },0);
     const wrap = el("div",{}, list);
     if (locked && !res.ok.every(Boolean)) wrap.append(el("p",{class:"fix",style:"margin-top:8px"},"Richtig: "+t.items.join(" → ")));
     return wrap;
@@ -731,6 +754,8 @@ function renderChapter(c){
       const warnBox = el("span",{class:"warn"},"Danach kannst du die Antworten in diesem Kapitel nicht mehr ändern.");
       const b = el("button",{type:"button",class:"btn"},"Kapitel "+c.id+" prüfen");
       b.addEventListener("click",()=>{
+        const missing = missingIn(c);
+        if (missing.length){ delete b.dataset.sure; b.textContent="Kapitel "+c.id+" prüfen"; warnBox.textContent="Noch nicht fertig ausgefüllt: Frage "+missing.join(", ")+"."; return; }
         if (!b.dataset.sure){ b.dataset.sure="1"; b.textContent="Sicher? Nochmals tippen"; warnBox.textContent="Hast du alles ausgefüllt? Prüfen sperrt das Kapitel."; return; }
         S.checked[c.id]=true; save(); const n=renderChapter(c); sec.replaceWith(n); updateBar(); n.querySelector(".check .res")?.scrollIntoView({block:"center",behavior:"smooth"});
       });
@@ -869,18 +894,20 @@ function renderFinal(){
     catch(e){ const r=document.createRange(); r.selectNodeContents(codeBox); const s=getSelection(); s.removeAllRanges(); s.addRange(r); cMsg.textContent="Der Code ist markiert. Kopiere ihn mit «Kopieren»."; }
   };
   out.append(el("p",{class:"msg"}, el("b",{},"Abgabe: "), "Kopiere diesen Code und gib ihn deiner Lehrperson ab (z. B. in Teams als Antwort zur Aufgabe). Darin stecken alle deine Antworten."), codeBox, el("div",{class:"check"},copy,cMsg));
-  const reset = el("button",{type:"button",class:"btn ghost"},"Alles löschen und neu beginnen");
-  reset.onclick = ()=>{ if(!reset.dataset.sure){ reset.dataset.sure="1"; reset.textContent="Wirklich alles löschen? Nochmals tippen"; return; }
-    S={ans:{},checked:{},name:"",klasse:"",finished:false,ai:null}; try{localStorage.removeItem(KEY)}catch(e){} renderAll(); scrollTo({top:0}); };
-  out.append(el("div",{class:"check",style:"margin-top:10px"},reset));
 }
+$("#resetBtn").addEventListener("click",()=>{
+  const inp=$("#resetCode"), msg=$("#resetMsg");
+  if (hash(inp.value.trim().toLowerCase())!==2012578870){ msg.className="msg err"; msg.textContent="Falsches Codewort."; return; }
+  clearTimeout(saveT); S={ans:{},checked:{},noSol:{},name:"",klasse:"",finished:false,ai:null}; try{localStorage.removeItem(KEY)}catch(e){} renderAll();
+  inp.value=""; msg.className="msg"; msg.textContent="Gelöscht. Das Gerät ist wieder frei.";
+});
 $("#fname").addEventListener("input",e=>{S.name=e.target.value; save();});
 $("#fclass").addEventListener("input",e=>{S.klasse=e.target.value; save();});
 $("#finishBtn").addEventListener("click",()=>{
   const b=$("#finishBtn"), st=$("#finalState");
   if (!S.name.trim()){ st.className="msg err"; st.textContent="Schreib zuerst deinen Namen ins Feld."; $("#fname").focus(); return; }
   if (!b.dataset.sure){ b.dataset.sure="1"; b.textContent="Sicher? Nochmals tippen"; st.className="msg"; st.textContent="Nach dem Abschliessen kannst du nichts mehr ändern."; return; }
-  CH.forEach(c=>S.checked[c.id]=true); S.finished=true; save(); renderAll(); $("#abschluss").scrollIntoView({behavior:"smooth"});
+  S.noSol={}; CH.forEach(c=>{ if(!S.checked[c.id] && missingIn(c).length) S.noSol[c.id]=true; S.checked[c.id]=true; }); S.finished=true; save(); renderAll(); $("#abschluss").scrollIntoView({behavior:"smooth"});
 });
 
 /* ============================================================
